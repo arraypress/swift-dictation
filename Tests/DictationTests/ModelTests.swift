@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import Dictation
+import SpeechTranscriber
 
 @Suite("Models")
 struct ModelTests {

@@ -7,6 +7,7 @@
 
 import Testing
 @testable import Dictation
+import Foundation
 
 @Suite("Typing chunker")
 struct TypingChunkerTests {
