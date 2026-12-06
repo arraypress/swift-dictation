@@ -14,13 +14,14 @@ let package = Package(
         .library(name: "Dictation", targets: ["Dictation"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", from: "1.3.0"),
+        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", from: "1.7.0"),
     ],
     targets: [
         .target(
             name: "Dictation",
             dependencies: [
                 .product(name: "SpeechTranscriber", package: "swift-speech-transcriber"),
+                .product(name: "WhisperTranscriber", package: "swift-speech-transcriber"),
             ]
         ),
         .testTarget(name: "DictationTests", dependencies: ["Dictation"]),

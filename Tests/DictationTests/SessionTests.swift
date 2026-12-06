@@ -24,6 +24,14 @@ private final class Latch: @unchecked Sendable {
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return flag }
 }
 
+/// Thread-safe record of the statuses a take reported.
+private final class StatusLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
 @Suite("Session pipeline", .serialized)
 struct SessionTests {
 
@@ -110,6 +118,29 @@ struct SessionTests {
         #expect(dictation.seconds < 10)
         print(String(format: "[session] measured: %.1f s of audio recognised in %.2f s wall (%.1fx realtime); text: \"%@\"",
                      dictation.seconds, wall, dictation.seconds / wall, dictation.text))
+    }
+
+    @Test("Whisper hears a replayed take after it ends, with status not words as partials")
+    func whisperTake() async throws {
+        let url = try Self.fixture()
+        let stopped = Latch()
+        let statuses = StatusLog()
+        let dictation = try await DictationSession.run(
+            input: Self.stream(from: url, tail: 4),
+            stopCapture: { stopped.set() },
+            options: DictationOptions(silence: 1.5, maxSeconds: 60, engine: .whisperTurbo),
+            onPartial: { statuses.add($0) }
+        )
+        let lower = dictation.text.lowercased()
+        #expect(lower.contains("quick"))
+        #expect(lower.contains("fox"))
+        #expect(lower.contains("lazy"))
+        // The silent tail is dropped before Whisper hears it: no invented "Thank you."
+        #expect(!lower.contains("thank you"))
+        #expect(dictation.ending == .silence)
+        #expect(stopped.isSet)
+        #expect(statuses.all == ["Listening…", "Transcribing…"])
+        print("[session] whisper: \"\(dictation.text)\"")
     }
 
     @Test("Pure silence is a named refusal, not empty text")

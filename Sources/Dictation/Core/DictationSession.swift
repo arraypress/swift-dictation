@@ -4,8 +4,9 @@
 //
 //  Created by David Sherlock on 2026.
 //
-//  One take: microphone buffers stream into Apple's live recogniser while
-//  the silence gate watches their levels on the audio timeline. When the
+//  One take: microphone buffers stream into Apple's live recogniser (or,
+//  for Whisper, into a recording heard when the take ends) while the
+//  silence gate watches their levels on the audio timeline. When the
 //  speaker goes quiet — or the cap is hit, or the caller stops it — the
 //  capture ENDS its stream, which is what lets the recogniser flush the
 //  trailing words (an unfinished stream reads as "nothing was heard").
@@ -14,6 +15,7 @@
 import AVFoundation
 import Foundation
 import SpeechTranscriber
+import WhisperTranscriber
 
 /// Takes dictations.
 public enum DictationSession {
@@ -47,7 +49,7 @@ public enum DictationSession {
                             microphone: MicrophoneCapture = MicrophoneCapture(),
                             onPartial: (@Sendable (String) -> Void)? = nil) async throws -> Dictation {
         try await ensureMicrophone()
-        guard SpeechTranscriber.isAvailable else {
+        if case .apple = options.engine, !SpeechTranscriber.isAvailable {
             throw TranscriptionError.unavailable
         }
         // The capture type predates strict concurrency; stop() is safe to
@@ -65,6 +67,10 @@ public enum DictationSession {
                     stopCapture: @escaping @Sendable () -> Void,
                     options: DictationOptions,
                     onPartial: (@Sendable (String) -> Void)?) async throws -> Dictation {
+        if case .whisper(let model) = options.engine {
+            return try await runWhisper(model: model, input: input, stopCapture: stopCapture,
+                                        options: options, onPartial: onPartial)
+        }
         let (forwarded, feed) = AsyncStream<AudioInput>.makeStream()
 
         // The pump forwards buffers to the recogniser and drives the gate on
@@ -116,6 +122,67 @@ public enum DictationSession {
         let final = text.isEmpty ? lastPartial.trimmingCharacters(in: .whitespacesAndNewlines) : text
         guard !final.isEmpty else { throw DictationError.nothingHeard }
         return Dictation(text: final, seconds: (seconds * 100).rounded() / 100, ending: ending)
+    }
+}
+
+extension DictationSession {
+
+    /// Whisper's take: record until the gate trips, then recognise the
+    /// recording. The model loads in parallel with the speech, so most of its
+    /// several-second load is over by the time the speaker stops.
+    ///
+    /// `onPartial` carries status rather than words — "Listening…", then
+    /// "Transcribing…" — since Whisper hears the take whole.
+    static func runWhisper(model: WhisperModel,
+                           input: AsyncStream<AudioInput>,
+                           stopCapture: @escaping @Sendable () -> Void,
+                           options: DictationOptions,
+                           onPartial: (@Sendable (String) -> Void)?) async throws -> Dictation {
+        let loading = Task { try await WhisperTranscriber.preload(model: model) }
+        onPartial?("Listening…")
+
+        var gate = SilenceGate(silence: options.silence,
+                               maxSeconds: options.maxSeconds,
+                               quietFloorDb: options.quietFloorDb)
+        var buffers: [AVAudioPCMBuffer] = []
+        var heard: Double = 0
+        var ending = Dictation.Ending.stopped
+        var spoke = false
+        for await chunk in input {
+            buffers.append(chunk.buffer)
+            let seconds = AudioLevel.seconds(of: chunk.buffer)
+            let level = AudioLevel.decibels(of: chunk.buffer)
+            heard += seconds
+            if level > options.quietFloorDb { spoke = true }
+            if case .stop(let why) = gate.observe(levelDb: level, duration: seconds) {
+                ending = why
+                stopCapture()
+                break
+            }
+        }
+        guard spoke else {
+            loading.cancel()
+            throw DictationError.nothingHeard
+        }
+
+        // The quiet that ended the take is dropped: Whisper fills trailing
+        // silence with words nobody said ("Thank you.").
+        let trailing = ending == .silence ? options.silence : 0
+        let file = try Recording.write(buffers, droppingTrailingSeconds: trailing)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        onPartial?("Transcribing…")
+        try await loading.value
+        let transcript: Transcript
+        do {
+            transcript = try await WhisperTranscriber.transcribe(
+                audioURL: file, model: model, language: options.whisperLanguage, vocabulary: options.vocabulary)
+        } catch TranscriptionError.emptyTranscript {
+            throw DictationError.nothingHeard
+        }
+        let text = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw DictationError.nothingHeard }
+        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending)
     }
 }
 

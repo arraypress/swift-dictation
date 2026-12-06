@@ -7,6 +7,21 @@
 
 import Foundation
 import SpeechTranscriber
+import WhisperTranscriber
+
+/// Which recogniser hears a take.
+public enum DictationEngine: Sendable {
+    /// Apple's SpeechAnalyzer: live text while you speak, nothing to
+    /// download, but weak on regional accents.
+    case apple
+    /// Whisper: the take is recorded, then recognised when you stop.
+    /// Far better on accents (on a Scottish test passage: 5 mistakes in 75
+    /// words against Apple's 12). The model loads while you speak.
+    case whisper(WhisperModel)
+
+    /// Whisper large-v3-turbo, the accent-strong default.
+    public static let whisperTurbo: DictationEngine = .whisper(.largeV3Turbo)
+}
 
 /// How a dictation is taken.
 public struct DictationOptions: Sendable {
@@ -21,16 +36,24 @@ public struct DictationOptions: Sendable {
     public var locale: Locale?
     /// Words to bias recognition toward — names, jargon, commands.
     public var vocabulary: [String]
+    /// The recogniser. Apple by default, which needs no download.
+    public var engine: DictationEngine
 
     /// Options; the defaults are what the `dictate` command uses.
     public init(silence: Double = 1.5, maxSeconds: Double = 120,
                 quietFloorDb: Float = -45, locale: Locale? = nil,
-                vocabulary: [String] = []) {
+                vocabulary: [String] = [], engine: DictationEngine = .apple) {
         self.silence = silence
         self.maxSeconds = maxSeconds
         self.quietFloorDb = quietFloorDb
         self.locale = locale
         self.vocabulary = vocabulary
+        self.engine = engine
+    }
+
+    /// The ISO language code Whisper takes ("en"), from the locale.
+    var whisperLanguage: String? {
+        locale?.language.languageCode?.identifier
     }
 
     /// The engine's options for these.
