@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "Dictation", targets: ["Dictation"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", from: "1.7.0"),
+        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", "1.7.0"..<"3.0.0"),
     ],
     targets: [
         .target(
