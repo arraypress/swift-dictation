@@ -14,6 +14,7 @@ import AVFoundation
 import Foundation
 import Testing
 @testable import Dictation
+import MLXTranscriber
 import SpeechTranscriber
 
 /// Thread-safe latch for asserting a @Sendable callback fired.
@@ -141,6 +142,47 @@ struct SessionTests {
         #expect(stopped.isSet)
         #expect(statuses.all == ["Listening…", "Transcribing…"])
         print("[session] whisper: \"\(dictation.text)\"")
+    }
+
+    @Test("Cohere hears a replayed take after it ends",
+          .enabled(if: MLXTranscriber.isInstalled(.cohereNano), "needs Cohere Transcribe 2.0 Nano in the HF cache"))
+    func cohereTake() async throws {
+        let url = try Self.fixture()
+        let stopped = Latch()
+        let statuses = StatusLog()
+        var options = DictationOptions(silence: 1.5, maxSeconds: 60, engine: .cohere(.cohereNano))
+        options.locale = Locale(identifier: "en-US")
+        let dictation = try await DictationSession.run(
+            input: Self.stream(from: url, tail: 4),
+            stopCapture: { stopped.set() },
+            options: options,
+            onPartial: { statuses.add($0) }
+        )
+        let lower = dictation.text.lowercased()
+        #expect(lower.contains("quick"))
+        #expect(lower.contains("fox"))
+        #expect(lower.contains("lazy"))
+        #expect(dictation.ending == .silence)
+        #expect(stopped.isSet)
+        #expect(statuses.all.first == "Listening…")
+        #expect(statuses.all.last == "Transcribing…")
+        print("[session] cohere nano: \"\(dictation.text)\"")
+    }
+
+    @Test("A take's samples are mono, and the closing quiet can be left off")
+    func takeSamples() {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 100, channels: 2)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 200)!
+        buffer.frameLength = 200
+        buffer.floatChannelData![0].update(repeating: 0.2, count: 200)
+        buffer.floatChannelData![1].update(repeating: 0.4, count: 200)
+        let take = TakeSamples()
+        take.append(buffer)
+        let (all, rate) = take.snapshot()
+        #expect(rate == 100)
+        #expect(all.count == 200)
+        #expect(abs(all[0] - 0.3) < 1e-6)
+        #expect(take.snapshot(droppingTrailingSeconds: 1.5).0.count == 50)
     }
 
     @Test("Pure silence is a named refusal, not empty text")

@@ -14,6 +14,7 @@
 
 import AVFoundation
 import Foundation
+import MLXTranscriber
 import SpeechTranscriber
 import WhisperTranscriber
 
@@ -70,6 +71,10 @@ public enum DictationSession {
         if case .whisper(let model) = options.engine {
             return try await runWhisper(model: model, input: input, stopCapture: stopCapture,
                                         options: options, onPartial: onPartial)
+        }
+        if case .cohere(let model) = options.engine {
+            return try await runCohere(model: model, input: input, stopCapture: stopCapture,
+                                       options: options, onPartial: onPartial)
         }
         let (forwarded, feed) = AsyncStream<AudioInput>.makeStream()
 
@@ -183,6 +188,131 @@ extension DictationSession {
         let text = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw DictationError.nothingHeard }
         return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending)
+    }
+}
+
+extension DictationSession {
+
+    /// Cohere's take: recorded like Whisper's and heard whole when the gate
+    /// trips, with the model loading while the speaker talks. While the take
+    /// runs, the audio so far is heard again whenever a second more has come
+    /// in and the last hearing is done, for live text (Cohere hears ten
+    /// seconds in a fraction of one). The live text stops after 30 s of
+    /// audio, so a long take does not keep the GPU busy; the final hearing
+    /// covers it all.
+    static func runCohere(model: MLXASRModel,
+                          input: AsyncStream<AudioInput>,
+                          stopCapture: @escaping @Sendable () -> Void,
+                          options: DictationOptions,
+                          onPartial: (@Sendable (String) -> Void)?) async throws -> Dictation {
+        let language = options.cohereLanguage
+        guard model.supports(language: language) else {
+            throw TranscriptionError.localeNotSupported(language ?? "")
+        }
+        let loading = Task { try await MLXTranscriber.preload(model) }
+        onPartial?("Listening…")
+
+        let take = TakeSamples()
+        var gate = SilenceGate(silence: options.silence,
+                               maxSeconds: options.maxSeconds,
+                               quietFloorDb: options.quietFloorDb)
+        var heard: Double = 0
+        var ending = Dictation.Ending.stopped
+        var spoke = false
+        var preview: Task<Void, Never>?
+        let previewing = Flag()
+        var previewedAt: Double = 0
+        for await chunk in input {
+            take.append(chunk.buffer)
+            let seconds = AudioLevel.seconds(of: chunk.buffer)
+            let level = AudioLevel.decibels(of: chunk.buffer)
+            heard += seconds
+            if level > options.quietFloorDb { spoke = true }
+            if case .stop(let why) = gate.observe(levelDb: level, duration: seconds) {
+                ending = why
+                stopCapture()
+                break
+            }
+            // Live text: one hearing at a time, once the model is in.
+            if let onPartial, spoke, heard <= 30, heard - previewedAt >= 1, !previewing.value {
+                previewedAt = heard
+                previewing.value = true
+                let (samples, rate) = take.snapshot()
+                preview = Task {
+                    defer { previewing.value = false }
+                    guard (try? await loading.value) != nil,
+                          let text = try? await MLXTranscriber.transcribe(
+                              samples: samples, sampleRate: rate, model: model, language: language).plainText,
+                          !text.isEmpty, !Task.isCancelled else { return }
+                    onPartial(text)
+                }
+            }
+        }
+        preview?.cancel()
+        guard spoke else {
+            loading.cancel()
+            throw DictationError.nothingHeard
+        }
+
+        // The quiet that ended the take is dropped: nothing to hear in it.
+        let trailing = ending == .silence ? options.silence : 0
+        let (samples, rate) = take.snapshot(droppingTrailingSeconds: trailing)
+        guard !samples.isEmpty else { throw DictationError.nothingHeard }
+        onPartial?("Transcribing…")
+        try await loading.value
+        await preview?.value
+        let transcript: Transcript
+        do {
+            transcript = try await MLXTranscriber.transcribe(
+                samples: samples, sampleRate: rate, model: model, language: language)
+        } catch TranscriptionError.emptyTranscript {
+            throw DictationError.nothingHeard
+        }
+        let text = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw DictationError.nothingHeard }
+        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending)
+    }
+}
+
+/// A take's audio as mono samples at the capture's rate, for an engine that
+/// hears samples rather than a file. Locked: the live text reads it while
+/// the capture loop writes.
+final class TakeSamples: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+    private var rate: Double = 16_000
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let channels = buffer.floatChannelData else { return }
+        let count = Int(buffer.frameLength)
+        let channelCount = Int(buffer.format.channelCount)
+        var mono = [Float](repeating: 0, count: count)
+        for channel in 0..<channelCount {
+            for i in 0..<count { mono[i] += channels[channel][i] }
+        }
+        if channelCount > 1 { for i in 0..<count { mono[i] /= Float(channelCount) } }
+        lock.lock()
+        rate = buffer.format.sampleRate
+        samples += mono
+        lock.unlock()
+    }
+
+    /// The samples so far, less the last `droppingTrailingSeconds`.
+    func snapshot(droppingTrailingSeconds: Double = 0) -> ([Float], Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let keep = max(0, samples.count - Int(droppingTrailingSeconds * rate))
+        return (Array(samples.prefix(keep)), Int(rate))
+    }
+}
+
+/// A locked flag.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return flag }
+        set { lock.lock(); flag = newValue; lock.unlock() }
     }
 }
 

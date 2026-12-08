@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "Dictation", targets: ["Dictation"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", "1.7.0"..<"3.0.0"),
+        .package(url: "https://github.com/arraypress/swift-speech-transcriber.git", "2.1.0"..<"3.0.0"),
     ],
     targets: [
         .target(
@@ -22,6 +22,7 @@ let package = Package(
             dependencies: [
                 .product(name: "SpeechTranscriber", package: "swift-speech-transcriber"),
                 .product(name: "WhisperTranscriber", package: "swift-speech-transcriber"),
+                .product(name: "MLXTranscriber", package: "swift-speech-transcriber"),
             ]
         ),
         .testTarget(name: "DictationTests", dependencies: ["Dictation"]),

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MLXTranscriber
 import SpeechTranscriber
 import WhisperTranscriber
 
@@ -18,9 +19,16 @@ public enum DictationEngine: Sendable {
     /// Far better on accents (on a Scottish test passage: 5 mistakes in 75
     /// words against Apple's 12). The model loads while you speak.
     case whisper(WhisperModel)
+    /// Cohere Transcribe 2.0 on the GPU (``MLXASRModel/cohere`` or
+    /// ``MLXASRModel/cohereNano``): the take is recorded and heard whole when
+    /// you stop, like Whisper; while you speak, the take so far is heard
+    /// again about once a second for live text. 14 languages.
+    case cohere(MLXASRModel)
 
     /// Whisper large-v3-turbo, the accent-strong default.
     public static let whisperTurbo: DictationEngine = .whisper(.largeV3Turbo)
+    /// Cohere Transcribe 2.0 (2B, 8-bit).
+    public static let cohereTranscribe: DictationEngine = .cohere(.cohere)
 }
 
 /// How a dictation is taken.
@@ -54,6 +62,15 @@ public struct DictationOptions: Sendable {
     /// The ISO language code Whisper takes ("en"), from the locale.
     var whisperLanguage: String? {
         locale?.language.languageCode?.identifier
+    }
+
+    /// The language Cohere is told: the locale's, else this Mac's when Cohere
+    /// hears it (its own detection is weak on takes under about 4 s, which
+    /// dictations often are), else `nil` to let it choose.
+    var cohereLanguage: String? {
+        if let code = whisperLanguage { return code }
+        let system = Locale.current.language.languageCode?.identifier
+        return MLXASRModel.cohere.supports(language: system) ? system : nil
     }
 
     /// The engine's options for these.
