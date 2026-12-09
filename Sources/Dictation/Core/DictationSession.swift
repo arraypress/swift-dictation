@@ -62,6 +62,28 @@ public enum DictationSession {
                              options: options, onPartial: onPartial)
     }
 
+    /// Takes a dictation from any stream of audio rather than the
+    /// microphone — a recording replayed at speaking pace, a network feed —
+    /// through the same silence gate and recogniser as ``take(options:microphone:onPartial:)``.
+    ///
+    /// Asks for no permission: nothing is recorded here.
+    ///
+    /// - Parameters:
+    ///   - input: The audio, as a live tap would deliver it.
+    ///   - options: Stop conditions, locale and vocabulary.
+    ///   - stopCapture: Called once when the gate ends the take, so the
+    ///     source can stop delivering (and know where it stopped).
+    ///   - onPartial: Live text (Apple, Cohere) or status (Whisper).
+    public static func take(from input: AsyncStream<AudioInput>,
+                            options: DictationOptions = DictationOptions(),
+                            stopCapture: @escaping @Sendable () -> Void = {},
+                            onPartial: (@Sendable (String) -> Void)? = nil) async throws -> Dictation {
+        if case .apple = options.engine, !SpeechTranscriber.isAvailable {
+            throw TranscriptionError.unavailable
+        }
+        return try await run(input: input, stopCapture: stopCapture, options: options, onPartial: onPartial)
+    }
+
     /// The pipeline behind ``take`` with the capture injectable, so a test
     /// can replay a recorded session with no microphone and no clock.
     static func run(input: AsyncStream<AudioInput>,
@@ -81,12 +103,13 @@ public enum DictationSession {
         // The pump forwards buffers to the recogniser and drives the gate on
         // the audio it has seen. Stopping the capture finishes `input`, which
         // finishes `forwarded`, which lets the recogniser emit its tail.
-        let pump = Task { @Sendable () -> (Double, Dictation.Ending) in
+        let pump = Task { @Sendable () -> (Double, Dictation.Ending, ContinuousClock.Instant) in
             var gate = SilenceGate(silence: options.silence,
                                    maxSeconds: options.maxSeconds,
                                    quietFloorDb: options.quietFloorDb)
             var heard: Double = 0
             var ending = Dictation.Ending.stopped
+            defer { feed.finish() }
             for await chunk in input {
                 feed.yield(chunk)
                 heard += AudioLevel.seconds(of: chunk.buffer)
@@ -97,8 +120,7 @@ public enum DictationSession {
                     break
                 }
             }
-            feed.finish()
-            return (heard, ending)
+            return (heard, ending, ContinuousClock.now)
         }
 
         var finals: [String] = []
@@ -122,11 +144,13 @@ public enum DictationSession {
             _ = await pump.value
             throw error
         }
-        let (seconds, ending) = await pump.value
+        let (seconds, ending, stoppedAt) = await pump.value
         let text = finals.filter { !$0.isEmpty }.joined(separator: " ")
         let final = text.isEmpty ? lastPartial.trimmingCharacters(in: .whitespacesAndNewlines) : text
         guard !final.isEmpty else { throw DictationError.nothingHeard }
-        return Dictation(text: final, seconds: (seconds * 100).rounded() / 100, ending: ending)
+        return Dictation(text: final, seconds: (seconds * 100).rounded() / 100, ending: ending,
+                         language: options.locale?.language.languageCode?.identifier,
+                         recognitionSeconds: Self.seconds(since: stoppedAt))
     }
 }
 
@@ -172,6 +196,7 @@ extension DictationSession {
 
         // The quiet that ended the take is dropped: Whisper fills trailing
         // silence with words nobody said ("Thank you.").
+        let stoppedAt = ContinuousClock.now
         let trailing = ending == .silence ? options.silence : 0
         let file = try Recording.write(buffers, droppingTrailingSeconds: trailing)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -187,7 +212,15 @@ extension DictationSession {
         }
         let text = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw DictationError.nothingHeard }
-        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending)
+        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending,
+                         language: transcript.localeIdentifier, recognitionSeconds: seconds(since: stoppedAt))
+    }
+
+    /// Wall-clock seconds since `start`, to the millisecond.
+    static func seconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = ContinuousClock.now - start
+        let value = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        return (value * 1000).rounded() / 1000
     }
 }
 
@@ -255,6 +288,7 @@ extension DictationSession {
         }
 
         // The quiet that ended the take is dropped: nothing to hear in it.
+        let stoppedAt = ContinuousClock.now
         let trailing = ending == .silence ? options.silence : 0
         let (samples, rate) = take.snapshot(droppingTrailingSeconds: trailing)
         guard !samples.isEmpty else { throw DictationError.nothingHeard }
@@ -270,7 +304,9 @@ extension DictationSession {
         }
         let text = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw DictationError.nothingHeard }
-        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending)
+        return Dictation(text: text, seconds: (heard * 100).rounded() / 100, ending: ending,
+                         language: language ?? transcript.localeIdentifier,
+                         recognitionSeconds: seconds(since: stoppedAt))
     }
 }
 

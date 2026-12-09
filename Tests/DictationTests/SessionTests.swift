@@ -126,10 +126,12 @@ struct SessionTests {
         let url = try Self.fixture()
         let stopped = Latch()
         let statuses = StatusLog()
-        let dictation = try await DictationSession.run(
-            input: Self.stream(from: url, tail: 4),
-            stopCapture: { stopped.set() },
+        // Through the public stream entry point, with no locale: Whisper
+        // detects the language and the take reports it.
+        let dictation = try await DictationSession.take(
+            from: Self.stream(from: url, tail: 4),
             options: DictationOptions(silence: 1.5, maxSeconds: 60, engine: .whisperTurbo),
+            stopCapture: { stopped.set() },
             onPartial: { statuses.add($0) }
         )
         let lower = dictation.text.lowercased()
@@ -141,7 +143,9 @@ struct SessionTests {
         #expect(dictation.ending == .silence)
         #expect(stopped.isSet)
         #expect(statuses.all == ["Listening…", "Transcribing…"])
-        print("[session] whisper: \"\(dictation.text)\"")
+        #expect(dictation.language == "en")
+        #expect((dictation.recognitionSeconds ?? -1) >= 0)
+        print("[session] whisper: \"\(dictation.text)\" (\(dictation.recognitionSeconds ?? -1) s after the take)")
     }
 
     @Test("Cohere hears a replayed take after it ends",

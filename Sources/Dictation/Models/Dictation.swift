@@ -15,6 +15,14 @@ public struct Dictation: Sendable, Equatable {
     public let seconds: Double
     /// Why the take ended.
     public let ending: Ending
+    /// The language the recogniser heard, as a code (`en`, `ru`) — what
+    /// Whisper detected when no locale was given, else the locale's. `nil`
+    /// when the engine does not say.
+    public let language: String?
+    /// Wall-clock seconds from the end of the take to its text: what the
+    /// speaker waits after the closing quiet. Includes whatever of the
+    /// model's load had not finished while they spoke.
+    public let recognitionSeconds: Double?
 
     /// How a take comes to an end.
     public enum Ending: String, Sendable {
@@ -27,10 +35,13 @@ public struct Dictation: Sendable, Equatable {
     }
 
     /// A dictation from its parts.
-    public init(text: String, seconds: Double, ending: Ending) {
+    public init(text: String, seconds: Double, ending: Ending,
+                language: String? = nil, recognitionSeconds: Double? = nil) {
         self.text = text
         self.seconds = seconds
         self.ending = ending
+        self.language = language
+        self.recognitionSeconds = recognitionSeconds
     }
 
     /// Words in the text, by whitespace.

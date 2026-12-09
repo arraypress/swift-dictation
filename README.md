@@ -44,6 +44,14 @@ let taken = try await DictationSession.take(options: options) { partial in
 }
 ```
 
+Every take says which language was heard (`language`: Whisper's detection when no locale is given) and how long the speaker waited after the closing quiet (`recognitionSeconds`, wall clock).
+
+Any audio stream can stand in for the microphone — a recording replayed at speaking pace, a network feed — through the same gate and recogniser, with no permission asked:
+
+```swift
+let taken = try await DictationSession.take(from: stream, options: options, stopCapture: { feeder.stop() })
+```
+
 Pass your own `MicrophoneCapture` to be able to stop a take yourself (Ctrl-C, a button): stopping the capture ends the take as `.stopped` and the recogniser still flushes the trailing words.
 
 ## Design

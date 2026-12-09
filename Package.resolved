@@ -1,5 +1,5 @@
 {
-  "originHash" : "9fd56a6ade952f3663bd2a00f940d9fefeb5dd68fca1573c851c28d65461647c",
+  "originHash" : "578f9a876bf5a07b083e77443663a15dd6fb8bdac56e040c7b8b575e5cca9b1e",
   "pins" : [
     {
       "identity" : "argmax-oss-swift",
@@ -114,8 +114,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/arraypress/swift-speech-transcriber.git",
       "state" : {
-        "revision" : "0a0dcd5cc9b517e02948aae01ed23c43fb11c633",
-        "version" : "2.1.0"
+        "revision" : "541b3e0f3f0656d1fb0a4896b7b6bdd6b1b2923b",
+        "version" : "2.1.1"
       }
     },
     {
